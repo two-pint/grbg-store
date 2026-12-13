@@ -314,6 +314,23 @@ test("a user error returns changed reconciled state without leaking raw errors",
   assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
 });
 
+test("user errors without the selected cart field trigger unavailable reconciliation", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() },
+    { cartLinesUpdate: { userErrors: [{ message: "Shopify user error" }] } },
+    { cart: cart() },
+  ]);
+  const result = await actions.updateCartLineAction(lineId, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.equal(result.state.kind, "confirmed");
+  assert.equal(result.state.cart.totalQuantity, 1);
+  assert.deepEqual(requests.map(({ operation }) => operation), [
+    "GetCart", "UpdateCartLines", "GetCart",
+  ]);
+  assert.deepEqual(effects, []);
+});
+
 test("expiration during a mutation returns confirmed null and never creates or replays", async () => {
   const { actions, requests, effects } = setup([
     { cart: cart() }, mutation("cartLinesAdd", null), { cart: null },

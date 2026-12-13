@@ -335,16 +335,18 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
 }
 
 async function extractCart(result: MutationPayload, cartId?: string): Promise<Cart> {
-  if (!Array.isArray(result?.userErrors) ||
+  if (!result || !Object.hasOwn(result, "cart") ||
+    !Array.isArray(result.userErrors) ||
     !result.userErrors.every((error) => typeof error?.message === "string")) {
     throw new Error("Shopify returned a malformed cart mutation response.");
   }
 
+  const page = result.cart === null ? null : validateCartPage(result.cart);
   if (result.userErrors.length > 0) {
     throw new CartUserError(result.userErrors.map((error) => error.message).join("\n"));
   }
 
-  const page = validateCartPage(result.cart);
+  if (page === null) throw new Error("Shopify did not return a cart after mutation.");
   const cart = await completeCart(page, cartId ?? page.id);
   if (cart === null) throw new Error("Shopify cart disappeared during pagination.");
   return cart;
