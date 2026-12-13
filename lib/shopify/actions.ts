@@ -147,6 +147,9 @@ async function runCartAction(
   let cart: Cart;
   try {
     cart = await mutate(cartId);
+    if (cart.id !== before.id) {
+      throw new Error("Shopify returned a different cart after mutation.");
+    }
   } catch (error) {
     const rejected = error instanceof CartUserError;
     const code = rejected ? "rejected" : "unavailable";
@@ -155,6 +158,9 @@ async function runCartAction(
     let after: Cart | null;
     try {
       after = await getCart(cartId);
+      if (after !== null && after.id !== before.id) {
+        throw new Error("Shopify returned a different cart during reconciliation.");
+      }
     } catch {
       return failed(code, rejected ? copy.rejectedUnverified : copy.unavailable);
     }

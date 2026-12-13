@@ -241,6 +241,42 @@ test("shared cart validation rejects malformed and wrong-resource IDs", async ()
   assert.deepEqual(effects, []);
 });
 
+test("a mutation returning a different cart reconciles against the preflight cart", async () => {
+  const opaqueCookie = "legacy:opaque-cart-value";
+  const before = cart();
+  const other = { ...cart(), id: "gid://shopify/Cart/other?key=other", checkoutUrl: "https://example.org/other" };
+  const reconciled = cart([edge(1, 2)], false, 2);
+  const { actions, requests, effects } = setup([
+    { cart: before }, mutation("cartLinesUpdate", other), { cart: reconciled },
+  ], opaqueCookie);
+  const result = await actions.updateCartLineAction(lineId, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.equal(result.state.kind, "confirmed");
+  assert.equal(result.state.cart.checkoutUrl, reconciled.checkoutUrl);
+  assert.equal(result.state.cart.totalQuantity, 2);
+  assert.deepEqual(requests.map(({ operation, variables }) => [operation, variables.cartId]), [
+    ["GetCart", opaqueCookie], ["UpdateCartLines", opaqueCookie], ["GetCart", opaqueCookie],
+  ]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("a reconciliation returning a different cart leaves the state unverified", async () => {
+  const other = { ...cart(), id: "gid://shopify/Cart/other?key=other" };
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, mutation("cartLinesRemove", null, [{ message: "Rejected" }]), { cart: other },
+  ]);
+  const result = await actions.removeFromCartAction([lineId]);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "rejected");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.match(result.message, /Reload your cart/);
+  assert.deepEqual(requests.map(({ operation }) => operation), [
+    "GetCart", "RemoveCartLines", "GetCart",
+  ]);
+  assert.deepEqual(effects, []);
+});
+
 test("a user error returns changed reconciled state without leaking raw errors", async () => {
   const { actions, requests, effects } = setup([
     { cart: cart() },
