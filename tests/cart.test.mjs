@@ -41,6 +41,7 @@ function edge(index, quantity = 1) {
 function cart(edges = [edge(1)], hasNextPage = false, totalQuantity = edges.length) {
   return {
     id: legacyCartId,
+    updatedAt: "2026-12-13T12:00:00Z",
     checkoutUrl: "https://example.org/checkout",
     totalQuantity,
     cost: { subtotalAmount: money("4.00"), totalAmount: money("4.20"), totalTaxAmount: money("0.20") },
@@ -323,7 +324,24 @@ test("cart reads reject overlapping pages even when the cart summary matches", a
   }
 });
 
-test("Shopify images with missing dimensions become null and allow cart edits", async () => {
+test("cart reads reject invalid continuation cursors without following them", async () => {
+  for (const edges of [[edge(1)], []]) {
+    const first = cart(edges, true, 2);
+    first.lines.pageInfo.endCursor = "cursor-2";
+    const { adapter, requests } = setup([{ cart: first }]);
+    await assert.rejects(adapter.getCart(legacyCartId), /invalid cart continuation cursor/);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test("cart reads reject different Shopify revisions even when totals match", async () => {
+  const first = cart([edge(1, 1)], true, 3);
+  const last = { ...cart([edge(2, 1)], false, 3), updatedAt: "2026-12-13T12:00:01Z" };
+  const { adapter } = setup([{ cart: first }, { cart: last }]);
+  await assert.rejects(adapter.getCart(legacyCartId), /changed during pagination/);
+});
+
+test("Shopify images with missing dimensions retain their URLs in reads and action snapshots", async () => {
   const withoutDimensions = edge(1);
   withoutDimensions.node.merchandise.image.width = null;
   withoutDimensions.node.merchandise.image.height = null;
@@ -335,9 +353,37 @@ test("Shopify images with missing dimensions become null and allow cart edits", 
     mutation("cartLinesUpdate", cart([withHeightOnly], false, 2)),
   ]);
   const read = await adapter.getCart(legacyCartId);
-  assert.equal(read.lines.edges[0].node.merchandise.image, null);
+  const readImage = read.lines.edges[0].node.merchandise.image;
+  assert.equal(readImage.url, "https://example.org/image");
+  assert.equal(readImage.width, 1);
+  assert.equal(readImage.height, 1);
   const result = await actions.updateCartLineAction(lineId, 2);
   assert.equal(result.ok, true);
-  assert.equal(result.cart.lines.edges[0].node.merchandise.image, null);
+  assert.deepEqual(result.cart.lines.edges[0].node.merchandise.image, {
+    url: "https://example.org/image",
+    altText: null,
+    width: 50,
+    height: 50,
+  });
   assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "GetCart", "UpdateCartLines"]);
+});
+
+test("unverified Shopify rejections tell shoppers to reload before retrying", async () => {
+  const cases = [
+    ["cartLinesAdd", (actions) => actions.addToCartAction(variantId), /before adding again/],
+    ["cartLinesUpdate", (actions) => actions.updateCartLineAction(lineId, 2), /before changing it again/],
+    ["cartLinesRemove", (actions) => actions.removeFromCartAction([lineId]), /before trying to remove it again/],
+  ];
+  for (const [key, act, guidance] of cases) {
+    const { actions, requests, effects } = setup([
+      { cart: cart() }, mutation(key, null, [{ message: "Rejected" }]), new Error("Read failed"),
+    ]);
+    const result = await act(actions);
+    assert.equal(result.code, "rejected");
+    assert.deepEqual(result.state, { kind: "unverified" });
+    assert.match(result.message, /Reload your cart/);
+    assert.match(result.message, guidance);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(effects, []);
+  }
 });

@@ -8,6 +8,7 @@ import type { Cart, CartLine, Connection, Image, Money } from "./types";
 const CART_FRAGMENT = gql`
   fragment CartFields on Cart {
     id
+    updatedAt
     checkoutUrl
     totalQuantity
     cost {
@@ -161,6 +162,7 @@ type ShopifyCartLine = Omit<CartLine, "merchandise"> & {
 };
 
 interface CartPage extends Omit<Cart, "lines"> {
+  updatedAt: string;
   lines: Connection<ShopifyCartLine> & {
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
   };
@@ -203,6 +205,7 @@ function isCartLine(line: ShopifyCartLine | undefined): boolean {
 function validateCartPage(cart: CartPage | null | undefined): CartPage {
   if (
     typeof cart?.id !== "string" || !cart.id ||
+    typeof cart.updatedAt !== "string" || !Number.isFinite(Date.parse(cart.updatedAt)) ||
     typeof cart.checkoutUrl !== "string" || !cart.checkoutUrl ||
     !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0 ||
     !isMoney(cart.cost?.subtotalAmount) || !isMoney(cart.cost?.totalAmount) ||
@@ -238,6 +241,7 @@ function sameMoney(first: Money | null, next: Money | null): boolean {
 
 function sameCartSummary(first: CartPage, next: CartPage): boolean {
   return first.id === next.id &&
+    first.updatedAt === next.updatedAt &&
     first.checkoutUrl === next.checkoutUrl &&
     first.totalQuantity === next.totalQuantity &&
     sameMoney(first.cost.subtotalAmount, next.cost.subtotalAmount) &&
@@ -251,11 +255,11 @@ function normalizeCartLine(line: ShopifyCartLine): CartLine {
     ...line,
     merchandise: {
       ...merchandise,
-      image: image && image.width !== null && image.height !== null ? {
+      image: image && {
         ...image,
-        width: image.width,
-        height: image.height,
-      } : null,
+        width: image.width ?? image.height ?? 1,
+        height: image.height ?? image.width ?? 1,
+      },
     },
   };
 }
@@ -264,7 +268,6 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
   const edges: Connection<CartLine>["edges"] = [];
   const lineIds = new Set<string>();
   const edgeCursors = new Set<string>();
-  const pageCursors = new Set<string>();
   let page = first;
 
   while (true) {
@@ -279,10 +282,9 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
 
     const { hasNextPage, endCursor } = page.lines.pageInfo;
     if (!hasNextPage) break;
-    if (!endCursor || pageCursors.has(endCursor)) {
-      throw new Error("Shopify cart pagination did not advance.");
+    if (!endCursor || endCursor !== page.lines.edges.at(-1)?.cursor) {
+      throw new Error("Shopify returned an invalid cart continuation cursor.");
     }
-    pageCursors.add(endCursor);
 
     const next = await readCartPage(cartId, endCursor);
     if (next === null) return null;
@@ -293,7 +295,10 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
   }
 
   return {
-    ...first,
+    id: first.id,
+    checkoutUrl: first.checkoutUrl,
+    totalQuantity: first.totalQuantity,
+    cost: first.cost,
     lines: { edges },
   };
 }
