@@ -67,9 +67,9 @@ function setup(responses, currentCartId = legacyCartId) {
     "./client": {
       gql: (strings, ...values) => strings.reduce((query, part, index) =>
         query + part + (values[index] ?? ""), ""),
-      shopifyFetch: async (query, variables) => {
+      shopifyFetch: async (query, variables, options) => {
         const operation = parse(query).definitions[0].name.value;
-        requests.push({ operation, variables });
+        requests.push({ operation, variables, options });
         const reply = responses.shift();
         if (!reply) throw new Error(`Unexpected request: ${operation}`);
         if (typeof reply === "function") return reply();
@@ -146,7 +146,7 @@ test("cart reads and successful mutations paginate in Shopify order using the le
 });
 
 test("invalid quantities and removal IDs are rejected without a mutation", async () => {
-  const badQuantities = [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, "2"];
+  const badQuantities = [0, -1, 1.5, 2_147_483_648, Number.MAX_SAFE_INTEGER + 1, Infinity, "2"];
   const badRemovals = [[], [""], ["gid://shopify/ProductVariant/1"], Array(1), [null], null];
   const replies = Array.from({ length: badQuantities.length * 2 + badRemovals.length },
     () => ({ cart: cart() }));
@@ -163,6 +163,27 @@ test("invalid quantities and removal IDs are rejected without a mutation", async
   assert.equal(requests.length, results.length);
   assert.ok(requests.every(({ operation }) => operation === "GetCart"));
   assert.deepEqual(effects, []);
+});
+
+test("the GraphQL Int maximum can be sent through add, update, and seeded creation", async () => {
+  const max = 2_147_483_647;
+  const updated = cart([edge(1, max)], false, max);
+  const existing = setup([
+    { cart: cart() }, mutation("cartLinesAdd", updated),
+    { cart: cart() }, mutation("cartLinesUpdate", updated),
+  ]);
+  assert.equal((await existing.actions.addToCartAction(variantId, max)).ok, true);
+  assert.equal((await existing.actions.updateCartLineAction(lineId, max)).ok, true);
+  assert.deepEqual(existing.requests[1].variables.lines, [{ merchandiseId: variantId, quantity: max }]);
+  assert.deepEqual(existing.requests[3].variables.lines, [{ id: lineId, quantity: max }]);
+
+  const absent = setup([mutation("cartCreate", updated)], "");
+  const rejected = await absent.actions.addToCartAction(variantId, max + 1);
+  assert.equal(rejected.code, "rejected");
+  assert.deepEqual(absent.requests, []);
+  assert.equal((await absent.actions.addToCartAction(variantId, max)).ok, true);
+  assert.equal(absent.requests[0].operation, "CreateCart");
+  assert.deepEqual(absent.requests[0].variables.input.lines, [{ merchandiseId: variantId, quantity: max }]);
 });
 
 test("an expired cart is replaced by a seeded creation before the HttpOnly cookie is set", async () => {
@@ -313,6 +334,7 @@ test("ambiguous transport failure with a failed reconciliation leaves the state 
   assert.deepEqual(result.state, { kind: "unverified" });
   assert.match(result.message, /Review your cart/);
   assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "RemoveCartLines", "GetCart"]);
+  assert.equal(requests[2].options?.queryDeduplication, false);
   assert.deepEqual(effects, []);
 });
 

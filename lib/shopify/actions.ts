@@ -103,8 +103,10 @@ function succeeded(cart: Cart): CartActionResult {
   return { ok: true, cart: snapshot };
 }
 
+const GRAPHQL_INT_MAX = 2_147_483_647;
+
 function isQuantity(quantity: number): boolean {
-  return Number.isSafeInteger(quantity) && quantity > 0;
+  return Number.isSafeInteger(quantity) && quantity > 0 && quantity <= GRAPHQL_INT_MAX;
 }
 
 async function runCartAction(
