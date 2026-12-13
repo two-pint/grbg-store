@@ -329,9 +329,38 @@ test("cart reads reject invalid continuation cursors without following them", as
     const first = cart(edges, true, 2);
     first.lines.pageInfo.endCursor = "cursor-2";
     const { adapter, requests } = setup([{ cart: first }]);
-    await assert.rejects(adapter.getCart(legacyCartId), /invalid cart continuation cursor/);
+    await assert.rejects(adapter.getCart(legacyCartId), /invalid cart page end cursor/);
     assert.equal(requests.length, 1);
   }
+});
+
+test("cart reads reject mismatched end cursors on terminal pages", async () => {
+  const first = cart([edge(1)], true, 2);
+  for (const edges of [[edge(2)], []]) {
+    const last = cart(edges, false, 2);
+    last.lines.pageInfo.endCursor = "wrong-cursor";
+    const { adapter } = setup([{ cart: first }, { cart: last }]);
+    await assert.rejects(adapter.getCart(legacyCartId), /invalid cart page end cursor/);
+  }
+});
+
+test("a malformed terminal mutation page reconciles without returning partial success", async () => {
+  const first = cart([edge(1)], true, 2);
+  const malformed = cart([], false, 2);
+  malformed.lines.pageInfo.endCursor = "cursor-2";
+  const fresh = cart([edge(1), edge(2)]);
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, mutation("cartLinesAdd", first), { cart: malformed }, { cart: fresh },
+  ]);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.equal(result.state.kind, "confirmed");
+  assert.deepEqual(result.state.cart.lines.edges.map(({ cursor }) => cursor), ["cursor-1", "cursor-2"]);
+  assert.deepEqual(requests.map(({ operation, variables }) => [operation, variables.after]), [
+    ["GetCart", undefined], ["AddToCart", undefined], ["GetCart", "cursor-1"], ["GetCart", undefined],
+  ]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
 });
 
 test("cart reads reject different Shopify revisions even when totals match", async () => {

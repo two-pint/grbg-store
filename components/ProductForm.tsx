@@ -34,6 +34,7 @@ export default function ProductForm({
     useState<Record<string, string>>(initialSelections);
   const [isPending, startTransition] = useTransition();
   const [added, setAdded] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   // Find the variant that matches the current selections
   const selectedVariant = variants.find((v) =>
@@ -49,15 +50,20 @@ export default function ProductForm({
   function handleOptionChange(optionName: string, value: string) {
     setSelections((prev) => ({ ...prev, [optionName]: value }));
     setAdded(false);
+    setAddError(null);
   }
 
   function handleAddToCart() {
     if (!selectedVariant || !selectedVariant.availableForSale) return;
 
     setAdded(false);
+    setAddError(null);
     startTransition(async () => {
       const result = await addToCartAction(selectedVariant.id, 1);
-      if (!result.ok) return;
+      if (!result.ok) {
+        setAddError(result.message);
+        return;
+      }
       setAdded(true);
       setTimeout(() => setAdded(false), 3000);
     });
@@ -131,6 +137,7 @@ export default function ProductForm({
               ? "Sold out"
               : "Add to Cart"}
       </button>
+      {addError && <p role="alert" className="text-sm text-foreground">{addError}</p>}
     </div>
   );
 }

@@ -281,8 +281,11 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
     }
 
     const { hasNextPage, endCursor } = page.lines.pageInfo;
+    if (endCursor !== (page.lines.edges.at(-1)?.cursor ?? null)) {
+      throw new Error("Shopify returned an invalid cart page end cursor.");
+    }
     if (!hasNextPage) break;
-    if (!endCursor || endCursor !== page.lines.edges.at(-1)?.cursor) {
+    if (!endCursor) {
       throw new Error("Shopify returned an invalid cart continuation cursor.");
     }
 
