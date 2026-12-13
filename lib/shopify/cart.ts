@@ -1,5 +1,5 @@
 import { shopifyFetch, gql } from "./client";
-import type { Cart, CartLine, Connection, Money } from "./types";
+import type { Cart, CartLine, Connection, Image, Money } from "./types";
 
 /* ------------------------------------------------------------------ */
 /*  Shared cart fragment                                              */
@@ -151,8 +151,17 @@ const GET_CART_COUNT = gql`
   }
 `;
 
-interface CartPage extends Cart {
-  lines: Connection<CartLine> & {
+type ShopifyCartLine = Omit<CartLine, "merchandise"> & {
+  merchandise: Omit<CartLine["merchandise"], "image"> & {
+    image: (Omit<Image, "width" | "height"> & {
+      width: number | null;
+      height: number | null;
+    }) | null;
+  };
+};
+
+interface CartPage extends Omit<Cart, "lines"> {
+  lines: Connection<ShopifyCartLine> & {
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
   };
 }
@@ -168,7 +177,7 @@ function isMoney(money: Money | null | undefined): boolean {
   return typeof money?.amount === "string" && typeof money.currencyCode === "string";
 }
 
-function isCartLine(line: CartLine | undefined): boolean {
+function isCartLine(line: ShopifyCartLine | undefined): boolean {
   const merchandise = line?.merchandise;
   const image = merchandise?.image;
 
@@ -184,7 +193,8 @@ function isCartLine(line: CartLine | undefined): boolean {
     (image === null || (
       typeof image?.url === "string" &&
       (image.altText === null || typeof image.altText === "string") &&
-      Number.isInteger(image.width) && Number.isInteger(image.height)
+      (image.width === null || Number.isInteger(image.width)) &&
+      (image.height === null || Number.isInteger(image.height))
     )) &&
     typeof merchandise.product?.title === "string" &&
     typeof merchandise.product.handle === "string";
@@ -221,6 +231,35 @@ async function readCartPage(cartId: string, after?: string) {
   return cart === null ? null : validateCartPage(cart);
 }
 
+function sameMoney(first: Money | null, next: Money | null): boolean {
+  if (first === null || next === null) return first === next;
+  return first.amount === next.amount && first.currencyCode === next.currencyCode;
+}
+
+function sameCartSummary(first: CartPage, next: CartPage): boolean {
+  return first.id === next.id &&
+    first.checkoutUrl === next.checkoutUrl &&
+    first.totalQuantity === next.totalQuantity &&
+    sameMoney(first.cost.subtotalAmount, next.cost.subtotalAmount) &&
+    sameMoney(first.cost.totalAmount, next.cost.totalAmount) &&
+    sameMoney(first.cost.totalTaxAmount, next.cost.totalTaxAmount);
+}
+
+function normalizeCartLine(line: ShopifyCartLine): CartLine {
+  const { image, ...merchandise } = line.merchandise;
+  return {
+    ...line,
+    merchandise: {
+      ...merchandise,
+      image: image && {
+        ...image,
+        width: image.width ?? image.height ?? 1,
+        height: image.height ?? image.width ?? 1,
+      },
+    },
+  };
+}
+
 async function completeCart(first: CartPage, cartId: string): Promise<Cart | null> {
   const edges = [...first.lines.edges];
   const usedCursors = new Set<string>();
@@ -235,11 +274,17 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
 
     const page = await readCartPage(cartId, cursor);
     if (page === null) return null;
+    if (!sameCartSummary(first, page)) {
+      throw new Error("Shopify cart changed during pagination.");
+    }
     edges.push(...page.lines.edges);
     pageInfo = page.lines.pageInfo;
   }
 
-  return { ...first, lines: { edges } };
+  return {
+    ...first,
+    lines: { edges: edges.map(({ cursor, node }) => ({ cursor, node: normalizeCartLine(node) })) },
+  };
 }
 
 async function extractCart(result: MutationPayload, cartId?: string): Promise<Cart> {

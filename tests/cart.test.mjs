@@ -269,3 +269,68 @@ test("a rejection with unchanged reconciled state leaves the layout cache alone"
   assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "RemoveCartLines", "GetCart"]);
   assert.deepEqual(effects, []);
 });
+
+test("cart reads discard pages when the cart summary changes", async () => {
+  const first = cart([edge(1)], true, 2);
+  const last = cart([edge(2)], false, 2);
+  const changedPages = [
+    { ...last, checkoutUrl: "https://example.org/another-checkout" },
+    { ...last, totalQuantity: 3 },
+    { ...last, cost: { ...last.cost, subtotalAmount: money("6.00") } },
+    { ...last, cost: { ...last.cost, totalAmount: money("6.20") } },
+    { ...last, cost: { ...last.cost, totalTaxAmount: null } },
+  ];
+  for (const page of changedPages) {
+    const { adapter } = setup([{ cart: first }, { cart: page }]);
+    await assert.rejects(adapter.getCart(legacyCartId), /changed during pagination/);
+  }
+});
+
+test("a mixed mutation snapshot triggers a fresh read without replaying the mutation", async () => {
+  const first = cart([edge(1)], true, 2);
+  const laterLine = edge(2, 2);
+  const freshFirst = cart([edge(1)], true, 3);
+  const freshLast = cart([laterLine], false, 3);
+  const { actions, requests, effects } = setup([
+    { cart: cart() },
+    mutation("cartLinesAdd", first), { cart: freshLast },
+    { cart: freshFirst }, { cart: freshLast },
+  ]);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.equal(result.state.kind, "confirmed");
+  assert.equal(result.state.cart.totalQuantity, 3);
+  assert.equal(result.state.cart.lines.edges[1].node.quantity, 2);
+  assert.deepEqual(requests.map(({ operation, variables }) => [operation, variables.after]), [
+    ["GetCart", undefined], ["AddToCart", undefined], ["GetCart", "cursor-1"],
+    ["GetCart", undefined], ["GetCart", "cursor-1"],
+  ]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("Shopify images with missing dimensions preserve the image and allow cart edits", async () => {
+  const withoutDimensions = edge(1);
+  withoutDimensions.node.merchandise.image.width = null;
+  withoutDimensions.node.merchandise.image.height = null;
+  const withHeightOnly = edge(1, 2);
+  withHeightOnly.node.merchandise.image.width = null;
+  const { adapter, actions, requests } = setup([
+    { cart: cart([withoutDimensions]) },
+    { cart: cart([withoutDimensions]) },
+    mutation("cartLinesUpdate", cart([withHeightOnly], false, 2)),
+  ]);
+  const read = await adapter.getCart(legacyCartId);
+  const image = read.lines.edges[0].node.merchandise.image;
+  assert.equal(image.width, 1);
+  assert.equal(image.height, 1);
+  const result = await actions.updateCartLineAction(lineId, 2);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.cart.lines.edges[0].node.merchandise.image, {
+    url: "https://example.org/image",
+    altText: null,
+    width: 50,
+    height: 50,
+  });
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "GetCart", "UpdateCartLines"]);
+});
