@@ -57,7 +57,7 @@ export default function ProductForm({
     setAdded(false);
     startTransition(async () => {
       const result = await addToCartAction(selectedVariant.id, 1);
-      if (!result.ok) return;
+      if (!result.ok) throw new Error(result.message);
       setAdded(true);
       setTimeout(() => setAdded(false), 3000);
     });

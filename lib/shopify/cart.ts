@@ -225,7 +225,8 @@ function isCartLine(line: ShopifyCartLine | undefined): boolean {
 
 function validateCartPage(cart: CartPage | null | undefined): CartPage {
   if (
-    typeof cart?.id !== "string" || !cart.id ||
+    typeof cart?.id !== "string" ||
+    !/^gid:\/\/shopify\/Cart\/[^/?#\s]+(?:\?key=[^&#\s]+)?$/.test(cart.id) ||
     typeof cart.updatedAt !== "string" || !Number.isFinite(Date.parse(cart.updatedAt)) ||
     !isHttpsUrl(cart.checkoutUrl) ||
     !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0 ||
@@ -354,7 +355,7 @@ export async function createCart(variantId: string, quantity: number): Promise<C
     input: { lines: [{ merchandiseId: variantId, quantity }] },
   });
   const cart = await extractCart(data.cartCreate);
-  if (!/^gid:\/\/shopify\/Cart\/[^/?#\s]+\?key=[^&#\s]+$/.test(cart.id)) {
+  if (!cart.id.includes("?key=")) {
     throw new Error("Shopify did not return a usable new cart ID.");
   }
   if (!cart.lines.edges.some(({ node }) =>

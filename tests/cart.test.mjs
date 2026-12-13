@@ -213,11 +213,32 @@ test("creation rejects unusable cart IDs before setting the cookie", async () =>
 
 test("the new cart ID check does not rewrite or reject legacy cookie values", async () => {
   const opaqueCookie = "legacy:opaque-cart-value";
+  const existing = { ...cart(), id: "gid://shopify/Cart/legacy-token" };
   const { actions, requests } = setup([
-    { cart: cart() }, mutation("cartLinesAdd", cart()),
+    { cart: existing }, mutation("cartLinesAdd", existing),
   ], opaqueCookie);
   assert.equal((await actions.addToCartAction(variantId)).ok, true);
   assert.deepEqual(requests.map(({ variables }) => variables.cartId), [opaqueCookie, opaqueCookie]);
+});
+
+test("shared cart validation rejects malformed and wrong-resource IDs", async () => {
+  const invalidCart = { ...cart(), id: "invalid" };
+  const wrongResource = { ...cart(), id: variantId };
+  const { adapter, actions, requests, effects } = setup([
+    { cart: invalidCart }, { cart: wrongResource },
+    { cart: cart() },
+    mutation("cartLinesUpdate", invalidCart),
+    { cart: wrongResource },
+  ]);
+  await assert.rejects(adapter.getCart(legacyCartId), /malformed cart/);
+  await assert.rejects(adapter.getCart(legacyCartId), /malformed cart/);
+  const result = await actions.updateCartLineAction(lineId, 2);
+  assert.equal(result.code, "unavailable");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.deepEqual(requests.map(({ operation }) => operation), [
+    "GetCart", "GetCart", "GetCart", "UpdateCartLines", "GetCart",
+  ]);
+  assert.deepEqual(effects, []);
 });
 
 test("a user error returns changed reconciled state without leaking raw errors", async () => {
