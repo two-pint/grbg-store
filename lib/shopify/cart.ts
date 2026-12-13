@@ -251,39 +251,50 @@ function normalizeCartLine(line: ShopifyCartLine): CartLine {
     ...line,
     merchandise: {
       ...merchandise,
-      image: image && {
+      image: image && image.width !== null && image.height !== null ? {
         ...image,
-        width: image.width ?? image.height ?? 1,
-        height: image.height ?? image.width ?? 1,
-      },
+        width: image.width,
+        height: image.height,
+      } : null,
     },
   };
 }
 
 async function completeCart(first: CartPage, cartId: string): Promise<Cart | null> {
-  const edges = [...first.lines.edges];
-  const usedCursors = new Set<string>();
-  let { pageInfo } = first.lines;
+  const edges: Connection<CartLine>["edges"] = [];
+  const lineIds = new Set<string>();
+  const edgeCursors = new Set<string>();
+  const pageCursors = new Set<string>();
+  let page = first;
 
-  while (pageInfo.hasNextPage) {
-    const cursor = pageInfo.endCursor;
-    if (!cursor || usedCursors.has(cursor)) {
+  while (true) {
+    for (const { cursor, node } of page.lines.edges) {
+      if (lineIds.has(node.id) || edgeCursors.has(cursor)) {
+        throw new Error("Shopify returned overlapping cart lines.");
+      }
+      lineIds.add(node.id);
+      edgeCursors.add(cursor);
+      edges.push({ cursor, node: normalizeCartLine(node) });
+    }
+
+    const { hasNextPage, endCursor } = page.lines.pageInfo;
+    if (!hasNextPage) break;
+    if (!endCursor || pageCursors.has(endCursor)) {
       throw new Error("Shopify cart pagination did not advance.");
     }
-    usedCursors.add(cursor);
+    pageCursors.add(endCursor);
 
-    const page = await readCartPage(cartId, cursor);
-    if (page === null) return null;
-    if (!sameCartSummary(first, page)) {
+    const next = await readCartPage(cartId, endCursor);
+    if (next === null) return null;
+    if (!sameCartSummary(first, next)) {
       throw new Error("Shopify cart changed during pagination.");
     }
-    edges.push(...page.lines.edges);
-    pageInfo = page.lines.pageInfo;
+    page = next;
   }
 
   return {
     ...first,
-    lines: { edges: edges.map(({ cursor, node }) => ({ cursor, node: normalizeCartLine(node) })) },
+    lines: { edges },
   };
 }
 

@@ -309,7 +309,21 @@ test("a mixed mutation snapshot triggers a fresh read without replaying the muta
   assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
 });
 
-test("Shopify images with missing dimensions preserve the image and allow cart edits", async () => {
+test("cart reads reject overlapping pages even when the cart summary matches", async () => {
+  const first = cart([edge(1)], true, 3);
+  const overlappingEdges = [
+    { ...edge(1), cursor: "different-cursor" },
+    { ...edge(2), cursor: first.lines.edges[0].cursor },
+  ];
+  for (const overlap of overlappingEdges) {
+    const last = cart([overlap, edge(3)], false, 3);
+    const { adapter, requests } = setup([{ cart: first }, { cart: last }]);
+    await assert.rejects(adapter.getCart(legacyCartId), /overlapping cart lines/);
+    assert.deepEqual(requests.map(({ variables }) => variables.after), [undefined, "cursor-1"]);
+  }
+});
+
+test("Shopify images with missing dimensions become null and allow cart edits", async () => {
   const withoutDimensions = edge(1);
   withoutDimensions.node.merchandise.image.width = null;
   withoutDimensions.node.merchandise.image.height = null;
@@ -321,16 +335,9 @@ test("Shopify images with missing dimensions preserve the image and allow cart e
     mutation("cartLinesUpdate", cart([withHeightOnly], false, 2)),
   ]);
   const read = await adapter.getCart(legacyCartId);
-  const image = read.lines.edges[0].node.merchandise.image;
-  assert.equal(image.width, 1);
-  assert.equal(image.height, 1);
+  assert.equal(read.lines.edges[0].node.merchandise.image, null);
   const result = await actions.updateCartLineAction(lineId, 2);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.cart.lines.edges[0].node.merchandise.image, {
-    url: "https://example.org/image",
-    altText: null,
-    width: 50,
-    height: 50,
-  });
+  assert.equal(result.cart.lines.edges[0].node.merchandise.image, null);
   assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "GetCart", "UpdateCartLines"]);
 });
