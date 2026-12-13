@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { compileFunction } from "node:vm";
+import { parse } from "graphql";
+import ts from "typescript";
+
+const legacyCartId = "gid://shopify/Cart/legacy-token?key=private-key";
+const variantId = "gid://shopify/ProductVariant/123";
+const lineId = "gid://shopify/CartLine/line-1?cart=opaque";
+
+function money(amount) {
+  return { amount, currencyCode: "USD", __typename: "MoneyV2" };
+}
+
+function edge(index, quantity = 1) {
+  return {
+    cursor: `cursor-${index}`,
+    extra: "omit",
+    node: {
+      id: index === 1 ? lineId : `gid://shopify/CartLine/line-${index}`,
+      quantity,
+      cost: { amountPerQuantity: money("2.00"), totalAmount: money("4.00") },
+      merchandise: {
+        id: variantId,
+        title: "Natural",
+        selectedOptions: [{ name: "Color", value: "Natural", extra: "omit" }],
+        image: index === 1 ? {
+          url: "https://example.org/image",
+          altText: null,
+          width: 50,
+          height: 50,
+          extra: "omit",
+        } : null,
+        product: { title: "Granola", handle: "granola", extra: "omit" },
+      },
+    },
+  };
+}
+
+function cart(edges = [edge(1)], hasNextPage = false, totalQuantity = edges.length) {
+  return {
+    id: legacyCartId,
+    checkoutUrl: "https://example.org/checkout",
+    totalQuantity,
+    cost: { subtotalAmount: money("4.00"), totalAmount: money("4.20"), totalTaxAmount: money("0.20") },
+    lines: { edges, pageInfo: { hasNextPage, endCursor: edges.at(-1)?.cursor ?? null } },
+  };
+}
+
+function mutation(key, result, userErrors = []) {
+  return { [key]: { cart: result, userErrors } };
+}
+
+function setup(responses, currentCartId = legacyCartId) {
+  const requests = [];
+  const effects = [];
+  const stubs = {
+    "next/cache": { revalidatePath: (...args) => effects.push(["revalidate", ...args]) },
+    "next/headers": {
+      cookies: async () => ({
+        get: (name) => name === "cartId" && { value: currentCartId },
+        set: (...args) => effects.push(["cookie", ...args]),
+      }),
+    },
+    "./client": {
+      gql: (strings, ...values) => strings.reduce((query, part, index) =>
+        query + part + (values[index] ?? ""), ""),
+      shopifyFetch: async (query, variables) => {
+        const operation = parse(query).definitions[0].name.value;
+        requests.push({ operation, variables });
+        const reply = responses.shift();
+        if (!reply) throw new Error(`Unexpected request: ${operation}`);
+        if (typeof reply === "function") return reply();
+        if (reply instanceof Error) throw reply;
+        return reply;
+      },
+    },
+  };
+  const loaded = new Map();
+
+  function load(name) {
+    if (Object.hasOwn(stubs, name)) return stubs[name];
+    if (loaded.has(name)) return loaded.get(name);
+    const path = new URL(`../lib/shopify/${name}.ts`, import.meta.url);
+    const { outputText } = ts.transpileModule(readFileSync(path, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    });
+    const exports = {};
+    loaded.set(name, exports);
+    compileFunction(outputText, ["require", "exports"], { filename: path.pathname })(load, exports);
+    return exports;
+  }
+
+  return { actions: load("./actions"), adapter: load("./cart"), requests, effects };
+}
+
+test("cart reads and successful mutations paginate in Shopify order using the legacy cookie", async () => {
+  const first = cart(Array.from({ length: 100 }, (_, index) => edge(index + 1)), true, 102);
+  const last = cart([edge(102), edge(101)], false, 102);
+  const { adapter, actions, requests, effects } = setup([
+    { cart: first }, { cart: last },
+    { cart: first }, { cart: last },
+    mutation("cartLinesAdd", first), { cart: last },
+  ]);
+  assert.equal((await adapter.getCart(legacyCartId)).lines.edges.length, 102);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.cart.lines.edges.map(({ cursor }) => cursor),
+    [...first.lines.edges, ...last.lines.edges].map(({ cursor }) => cursor));
+  assert.deepEqual(Object.keys(result.cart), ["checkoutUrl", "totalQuantity", "cost", "lines"]);
+  assert.deepEqual(Object.keys(result.cart.lines), ["edges"]);
+  assert.equal(result.cart.checkoutUrl, first.checkoutUrl);
+  assert.equal(result.cart.totalQuantity, 102);
+  assert.deepEqual(result.cart.cost, {
+    subtotalAmount: { amount: "4.00", currencyCode: "USD" },
+    totalTaxAmount: { amount: "0.20", currencyCode: "USD" },
+    totalAmount: { amount: "4.20", currencyCode: "USD" },
+  });
+  assert.deepEqual(result.cart.lines.edges[0], {
+    cursor: "cursor-1",
+    node: {
+      id: lineId,
+      quantity: 1,
+      cost: {
+        amountPerQuantity: { amount: "2.00", currencyCode: "USD" },
+        totalAmount: { amount: "4.00", currencyCode: "USD" },
+      },
+      merchandise: {
+        id: variantId,
+        title: "Natural",
+        selectedOptions: [{ name: "Color", value: "Natural" }],
+        image: { url: "https://example.org/image", altText: null, width: 50, height: 50 },
+        product: { title: "Granola", handle: "granola" },
+      },
+    },
+  });
+  assert.deepEqual(requests.map(({ operation, variables }) => [operation, variables.cartId, variables.after]), [
+    ["GetCart", legacyCartId, undefined], ["GetCart", legacyCartId, "cursor-100"],
+    ["GetCart", legacyCartId, undefined], ["GetCart", legacyCartId, "cursor-100"],
+    ["AddToCart", legacyCartId, undefined], ["GetCart", legacyCartId, "cursor-100"],
+  ]);
+  assert.deepEqual(requests[4].variables.lines, [{ merchandiseId: variantId, quantity: 1 }]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("invalid quantities and removal IDs are rejected without a mutation", async () => {
+  const badQuantities = [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, "2"];
+  const badRemovals = [[], [""], ["gid://shopify/ProductVariant/1"], Array(1), [null], null];
+  const replies = Array.from({ length: badQuantities.length * 2 + badRemovals.length },
+    () => ({ cart: cart() }));
+  const { actions, requests, effects } = setup(replies);
+  const results = [];
+  for (const quantity of badQuantities) {
+    results.push(await actions.addToCartAction(variantId, quantity));
+    results.push(await actions.updateCartLineAction(lineId, quantity));
+  }
+  for (const ids of badRemovals) results.push(await actions.removeFromCartAction(ids));
+  assert.ok(results.every((result) =>
+    !result.ok && result.code === "rejected" && result.state.kind === "confirmed"
+  ));
+  assert.equal(requests.length, results.length);
+  assert.ok(requests.every(({ operation }) => operation === "GetCart"));
+  assert.deepEqual(effects, []);
+});
+
+test("an expired cart is replaced by a seeded creation before the HttpOnly cookie is set", async () => {
+  const created = { ...cart([edge(1, 2)], false, 2), id: "gid://shopify/Cart/new?key=new" };
+  let resolveCreation;
+  let startCreation;
+  const creationStarted = new Promise((resolve) => { startCreation = resolve; });
+  const { actions, requests, effects } = setup([
+    { cart: null },
+    () => new Promise((resolve) => {
+      resolveCreation = resolve;
+      startCreation();
+    }),
+  ]);
+  const pending = actions.addToCartAction(variantId, 2);
+  await creationStarted;
+  assert.deepEqual(effects, []);
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "CreateCart"]);
+  assert.deepEqual(requests[1].variables, { input: { lines: [{ merchandiseId: variantId, quantity: 2 }] } });
+  resolveCreation(mutation("cartCreate", created));
+  assert.equal((await pending).ok, true);
+  assert.equal(effects[0][0], "cookie");
+  assert.equal(effects[0][1], "cartId");
+  assert.equal(effects[0][2], created.id);
+  assert.equal(effects[0][3].httpOnly, true);
+  assert.deepEqual(effects.slice(1), [["revalidate", "/", "layout"]]);
+});
+
+test("an unconfirmed creation sets no cookie and never replays the mutation", async () => {
+  const { actions, requests, effects } = setup([mutation("cartCreate", cart([]))], "");
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.code, "unavailable");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.deepEqual(requests.map(({ operation }) => operation), ["CreateCart"]);
+  assert.deepEqual(effects, []);
+});
+
+test("a user error returns changed reconciled state without leaking raw errors", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() },
+    mutation("cartLinesUpdate", null, [{ message: "Private Shopify error", field: null }]),
+    { cart: cart([edge(1, 2)], false, 2) },
+  ]);
+  const result = await actions.updateCartLineAction(lineId, 3);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "rejected");
+  assert.equal(result.state.kind, "confirmed");
+  assert.equal(result.state.cart.lines.edges[0].node.quantity, 2);
+  assert.doesNotMatch(JSON.stringify(result), /Private Shopify error|private-key/);
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "UpdateCartLines", "GetCart"]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("expiration during a mutation returns confirmed null and never creates or replays", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, mutation("cartLinesAdd", null), { cart: null },
+  ]);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.code, "cart_missing");
+  assert.deepEqual(result.state, { kind: "confirmed", cart: null });
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "AddToCart", "GetCart"]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("ambiguous transport failure with a failed reconciliation leaves the state unverified", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, new Error("Mutation timeout"), new Error("Read timeout"),
+  ]);
+  const result = await actions.removeFromCartAction([lineId]);
+  assert.equal(result.code, "unavailable");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.match(result.message, /Review your cart/);
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "RemoveCartLines", "GetCart"]);
+  assert.deepEqual(effects, []);
+});
+
+test("malformed lookup is unavailable and cannot trigger cart creation", async () => {
+  const { actions, requests, effects } = setup([{}]);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.code, "unavailable");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart"]);
+  assert.deepEqual(effects, []);
+});
+
+test("a successful removal can confirm an existing cart with zero lines", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, mutation("cartLinesRemove", cart([])),
+  ]);
+  const result = await actions.removeFromCartAction([lineId]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.cart.lines, { edges: [] });
+  assert.equal(result.cart.totalQuantity, 0);
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "RemoveCartLines"]);
+  assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
+});
+
+test("a rejection with unchanged reconciled state leaves the layout cache alone", async () => {
+  const { actions, requests, effects } = setup([
+    { cart: cart() }, mutation("cartLinesRemove", null, [{ message: "Rejected" }]), { cart: cart() },
+  ]);
+  const result = await actions.removeFromCartAction([lineId]);
+  assert.equal(result.code, "rejected");
+  assert.equal(result.state.kind, "confirmed");
+  assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "RemoveCartLines", "GetCart"]);
+  assert.deepEqual(effects, []);
+});

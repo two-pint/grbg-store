@@ -1,5 +1,5 @@
 import { shopifyFetch, gql } from "./client";
-import type { Cart } from "./types";
+import type { Cart, CartLine, Connection, Money } from "./types";
 
 /* ------------------------------------------------------------------ */
 /*  Shared cart fragment                                              */
@@ -24,7 +24,11 @@ const CART_FRAGMENT = gql`
         currencyCode
       }
     }
-    lines(first: 100) {
+    lines(first: 100, after: $after) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       edges {
         node {
           id
@@ -71,8 +75,8 @@ const CART_FRAGMENT = gql`
 /* ------------------------------------------------------------------ */
 
 const CREATE_CART = gql`
-  mutation CreateCart {
-    cartCreate {
+  mutation CreateCart($input: CartInput!, $after: String) {
+    cartCreate(input: $input) {
       cart {
         ...CartFields
       }
@@ -86,7 +90,7 @@ const CREATE_CART = gql`
 `;
 
 const ADD_TO_CART = gql`
-  mutation AddToCart($cartId: ID!, $lines: [CartLineInput!]!) {
+  mutation AddToCart($cartId: ID!, $lines: [CartLineInput!]!, $after: String) {
     cartLinesAdd(cartId: $cartId, lines: $lines) {
       cart {
         ...CartFields
@@ -101,7 +105,7 @@ const ADD_TO_CART = gql`
 `;
 
 const UPDATE_CART_LINES = gql`
-  mutation UpdateCartLines($cartId: ID!, $lines: [CartLineUpdateInput!]!) {
+  mutation UpdateCartLines($cartId: ID!, $lines: [CartLineUpdateInput!]!, $after: String) {
     cartLinesUpdate(cartId: $cartId, lines: $lines) {
       cart {
         ...CartFields
@@ -116,7 +120,7 @@ const UPDATE_CART_LINES = gql`
 `;
 
 const REMOVE_CART_LINES = gql`
-  mutation RemoveCartLines($cartId: ID!, $lineIds: [ID!]!) {
+  mutation RemoveCartLines($cartId: ID!, $lineIds: [ID!]!, $after: String) {
     cartLinesRemove(cartId: $cartId, lineIds: $lineIds) {
       cart {
         ...CartFields
@@ -131,7 +135,7 @@ const REMOVE_CART_LINES = gql`
 `;
 
 const GET_CART = gql`
-  query GetCart($cartId: ID!) {
+  query GetCart($cartId: ID!, $after: String) {
     cart(id: $cartId) {
       ...CartFields
     }
@@ -139,136 +143,179 @@ const GET_CART = gql`
   ${CART_FRAGMENT}
 `;
 
-/* ------------------------------------------------------------------ */
-/*  Response types                                                    */
-/* ------------------------------------------------------------------ */
+const GET_CART_COUNT = gql`
+  query GetCartCount($cartId: ID!) {
+    cart(id: $cartId) {
+      totalQuantity
+    }
+  }
+`;
 
-interface UserError {
-  field: string[];
-  message: string;
-}
-
-interface CartMutationResponse<K extends string> {
-  [key: string]: {
-    cart: Cart | null;
-    userErrors: UserError[];
+interface CartPage extends Cart {
+  lines: Connection<CartLine> & {
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
   };
 }
 
-interface CreateCartResponse {
-  cartCreate: { cart: Cart | null; userErrors: UserError[] };
+interface MutationPayload {
+  cart: CartPage | null;
+  userErrors: { message: string }[];
 }
 
-interface AddToCartResponse {
-  cartLinesAdd: { cart: Cart | null; userErrors: UserError[] };
+export class CartUserError extends Error {}
+
+function isMoney(money: Money | null | undefined): boolean {
+  return typeof money?.amount === "string" && typeof money.currencyCode === "string";
 }
 
-interface UpdateCartLinesResponse {
-  cartLinesUpdate: { cart: Cart | null; userErrors: UserError[] };
+function isCartLine(line: CartLine | undefined): boolean {
+  const merchandise = line?.merchandise;
+  const image = merchandise?.image;
+
+  return typeof line?.id === "string" &&
+    Number.isSafeInteger(line.quantity) && line.quantity > 0 &&
+    isMoney(line.cost?.amountPerQuantity) && isMoney(line.cost?.totalAmount) &&
+    typeof merchandise?.id === "string" &&
+    typeof merchandise.title === "string" &&
+    Array.isArray(merchandise.selectedOptions) &&
+    merchandise.selectedOptions.every((option) =>
+      typeof option?.name === "string" && typeof option.value === "string"
+    ) &&
+    (image === null || (
+      typeof image?.url === "string" &&
+      (image.altText === null || typeof image.altText === "string") &&
+      Number.isInteger(image.width) && Number.isInteger(image.height)
+    )) &&
+    typeof merchandise.product?.title === "string" &&
+    typeof merchandise.product.handle === "string";
 }
 
-interface RemoveCartLinesResponse {
-  cartLinesRemove: { cart: Cart | null; userErrors: UserError[] };
+function validateCartPage(cart: CartPage | null | undefined): CartPage {
+  if (
+    typeof cart?.id !== "string" || !cart.id ||
+    typeof cart.checkoutUrl !== "string" || !cart.checkoutUrl ||
+    !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0 ||
+    !isMoney(cart.cost?.subtotalAmount) || !isMoney(cart.cost?.totalAmount) ||
+    (cart.cost.totalTaxAmount !== null && !isMoney(cart.cost.totalTaxAmount)) ||
+    !Array.isArray(cart.lines?.edges) ||
+    !cart.lines.edges.every((edge) =>
+      typeof edge?.cursor === "string" && isCartLine(edge.node)
+    ) ||
+    typeof cart.lines.pageInfo?.hasNextPage !== "boolean" ||
+    (cart.lines.pageInfo.endCursor !== null &&
+      typeof cart.lines.pageInfo.endCursor !== "string")
+  ) {
+    throw new Error("Shopify returned a malformed cart.");
+  }
+
+  return cart;
 }
 
-interface GetCartResponse {
-  cart: Cart | null;
+async function readCartPage(cartId: string, after?: string) {
+  const { cart } = await shopifyFetch<{ cart: CartPage | null }>(
+    GET_CART,
+    { cartId, after },
+    // A reconciliation must not join a read started before the mutation.
+    { queryDeduplication: false },
+  );
+  return cart === null ? null : validateCartPage(cart);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Helpers                                                           */
-/* ------------------------------------------------------------------ */
+async function completeCart(first: CartPage, cartId: string): Promise<Cart | null> {
+  const edges = [...first.lines.edges];
+  const usedCursors = new Set<string>();
+  let { pageInfo } = first.lines;
 
-function extractCart<T extends { userErrors: UserError[]; cart: Cart | null }>(
-  result: T,
-  operationName: string,
-): Cart {
+  while (pageInfo.hasNextPage) {
+    const cursor = pageInfo.endCursor;
+    if (!cursor || usedCursors.has(cursor)) {
+      throw new Error("Shopify cart pagination did not advance.");
+    }
+    usedCursors.add(cursor);
+
+    const page = await readCartPage(cartId, cursor);
+    if (page === null) return null;
+    edges.push(...page.lines.edges);
+    pageInfo = page.lines.pageInfo;
+  }
+
+  return { ...first, lines: { edges } };
+}
+
+async function extractCart(result: MutationPayload, cartId?: string): Promise<Cart> {
+  if (!Array.isArray(result?.userErrors) ||
+    !result.userErrors.every((error) => typeof error?.message === "string")) {
+    throw new Error("Shopify returned a malformed cart mutation response.");
+  }
+
   if (result.userErrors.length > 0) {
-    const messages = result.userErrors
-      .map((e) => `${e.field.join(".")}: ${e.message}`)
-      .join("\n");
-    throw new Error(`Shopify ${operationName} error:\n${messages}`);
+    throw new CartUserError(result.userErrors.map((error) => error.message).join("\n"));
   }
 
-  if (!result.cart) {
-    throw new Error(
-      `Shopify ${operationName} returned no cart. The cart may have expired.`,
-    );
+  const page = validateCartPage(result.cart);
+  const cart = await completeCart(page, cartId ?? page.id);
+  if (cart === null) throw new Error("Shopify cart disappeared during pagination.");
+  return cart;
+}
+
+export async function createCart(variantId: string, quantity: number): Promise<Cart> {
+  const data = await shopifyFetch<{ cartCreate: MutationPayload }>(CREATE_CART, {
+    input: { lines: [{ merchandiseId: variantId, quantity }] },
+  });
+  const cart = await extractCart(data.cartCreate);
+  if (!cart.lines.edges.some(({ node }) =>
+    node.merchandise.id === variantId && node.quantity === quantity
+  )) {
+    throw new Error("Shopify did not confirm the new cart line.");
   }
-
-  return result.cart;
+  return cart;
 }
 
-/* ------------------------------------------------------------------ */
-/*  Exported functions                                                */
-/* ------------------------------------------------------------------ */
-
-/**
- * Create a new empty cart.
- */
-export async function createCart(): Promise<Cart> {
-  const data = await shopifyFetch<CreateCartResponse>(CREATE_CART);
-  return extractCart(data.cartCreate, "cartCreate");
-}
-
-/**
- * Add a product variant to an existing cart.
- * @param cartId    - The cart ID
- * @param variantId - The product variant's Storefront API ID
- * @param quantity  - Number of items to add
- */
 export async function addToCart(
   cartId: string,
   variantId: string,
   quantity: number,
 ): Promise<Cart> {
-  const data = await shopifyFetch<AddToCartResponse>(ADD_TO_CART, {
+  const data = await shopifyFetch<{ cartLinesAdd: MutationPayload }>(ADD_TO_CART, {
     cartId,
     lines: [{ merchandiseId: variantId, quantity }],
   });
-  return extractCart(data.cartLinesAdd, "cartLinesAdd");
+  return extractCart(data.cartLinesAdd, cartId);
 }
 
-/**
- * Update the quantity of a cart line.
- * Setting quantity to 0 effectively removes the line.
- * @param cartId - The cart ID
- * @param lineId - The cart line ID to update
- * @param quantity - New quantity
- */
 export async function updateCartLine(
   cartId: string,
   lineId: string,
   quantity: number,
 ): Promise<Cart> {
-  const data = await shopifyFetch<UpdateCartLinesResponse>(UPDATE_CART_LINES, {
+  const data = await shopifyFetch<{ cartLinesUpdate: MutationPayload }>(UPDATE_CART_LINES, {
     cartId,
     lines: [{ id: lineId, quantity }],
   });
-  return extractCart(data.cartLinesUpdate, "cartLinesUpdate");
+  return extractCart(data.cartLinesUpdate, cartId);
 }
 
-/**
- * Remove one or more lines from a cart.
- * @param cartId  - The cart ID
- * @param lineIds - Array of cart line IDs to remove
- */
-export async function removeFromCart(
-  cartId: string,
-  lineIds: string[],
-): Promise<Cart> {
-  const data = await shopifyFetch<RemoveCartLinesResponse>(REMOVE_CART_LINES, {
+export async function removeFromCart(cartId: string, lineIds: string[]): Promise<Cart> {
+  const data = await shopifyFetch<{ cartLinesRemove: MutationPayload }>(REMOVE_CART_LINES, {
     cartId,
     lineIds,
   });
-  return extractCart(data.cartLinesRemove, "cartLinesRemove");
+  return extractCart(data.cartLinesRemove, cartId);
 }
 
-/**
- * Fetch an existing cart by its ID.
- * @returns The cart, or `null` if the ID is invalid or the cart has expired.
- */
 export async function getCart(cartId: string): Promise<Cart | null> {
-  const data = await shopifyFetch<GetCartResponse>(GET_CART, { cartId });
-  return data.cart ?? null;
+  const cart = await readCartPage(cartId);
+  return cart === null ? null : completeCart(cart, cartId);
+}
+
+export async function getCartCount(cartId: string): Promise<number> {
+  const { cart } = await shopifyFetch<{ cart: { totalQuantity: number } | null }>(
+    GET_CART_COUNT,
+    { cartId },
+  );
+  if (cart === null) return 0;
+  if (!cart || !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0) {
+    throw new Error("Shopify returned a malformed cart count.");
+  }
+  return cart.totalQuantity;
 }
