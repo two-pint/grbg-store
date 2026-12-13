@@ -399,6 +399,49 @@ test("malformed money triggers reconciliation and cannot become confirmed state"
   }
 });
 
+test("cart reads reject malformed checkout links and preserve valid HTTPS links verbatim", async () => {
+  for (const checkoutUrl of ["checkout", "//example.org/cart", "http://example.org/cart", "https:///cart"]) {
+    const { adapter } = setup([{ cart: { ...cart(), checkoutUrl } }]);
+    await assert.rejects(adapter.getCart(legacyCartId), /malformed cart/);
+  }
+
+  const checkoutUrl = "https://Example.org:443/cart?key=opaque%2Fvalue";
+  const { adapter, actions, requests } = setup([
+    { cart: { ...cart(), checkoutUrl } },
+    { cart: cart() },
+    mutation("cartLinesAdd", { ...cart(), checkoutUrl: "checkout" }),
+    { cart: { ...cart(), checkoutUrl } },
+  ]);
+  assert.equal((await adapter.getCart(legacyCartId)).checkoutUrl, checkoutUrl);
+  const result = await actions.addToCartAction(variantId);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.equal(result.state.kind, "confirmed");
+  assert.equal(result.state.cart.checkoutUrl, checkoutUrl);
+  assert.deepEqual(requests.map(({ operation }) => operation), [
+    "GetCart", "GetCart", "AddToCart", "GetCart",
+  ]);
+});
+
+test("malformed Shopify line IDs cannot confirm a mutation or reconciliation read", async () => {
+  const malformedMutation = edge(1);
+  malformedMutation.node.id = "";
+  const malformedRead = edge(1);
+  malformedRead.node.id = variantId;
+  const { actions, requests } = setup([
+    { cart: cart() },
+    mutation("cartLinesUpdate", cart([malformedMutation])),
+    { cart: cart([malformedRead]) },
+  ]);
+  const result = await actions.updateCartLineAction(lineId, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "unavailable");
+  assert.deepEqual(result.state, { kind: "unverified" });
+  assert.deepEqual(requests.map(({ operation }) => operation), [
+    "GetCart", "UpdateCartLines", "GetCart",
+  ]);
+});
+
 test("cart reads reject different Shopify revisions even when totals match", async () => {
   const first = cart([edge(1, 1)], true, 3);
   const last = { ...cart([edge(2, 1)], false, 3), updatedAt: "2026-12-13T12:00:01Z" };

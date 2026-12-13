@@ -175,6 +175,18 @@ interface MutationPayload {
 
 export class CartUserError extends Error {}
 
+export function isCartLineId(id: unknown): boolean {
+  return typeof id === "string" &&
+    /^gid:\/\/shopify\/(?:CartLine|ComponentizableCartLine)\/[^/?#\s]+(?:\?[^#\s]+)?$/.test(id);
+}
+
+function isCheckoutUrl(value: unknown): boolean {
+  return typeof value === "string" &&
+    /^https:\/\/[^/?#]/i.test(value) &&
+    !/[\s\\]/.test(value) &&
+    URL.canParse(value);
+}
+
 function isMoney(money: Money | null | undefined): boolean {
   return typeof money?.amount === "string" &&
     /^-?\d+(?:\.\d+)?$/.test(money.amount) &&
@@ -187,7 +199,7 @@ function isCartLine(line: ShopifyCartLine | undefined): boolean {
   const merchandise = line?.merchandise;
   const image = merchandise?.image;
 
-  return typeof line?.id === "string" &&
+  return line != null && isCartLineId(line.id) &&
     Number.isSafeInteger(line.quantity) && line.quantity > 0 &&
     isMoney(line.cost?.amountPerQuantity) && isMoney(line.cost?.totalAmount) &&
     typeof merchandise?.id === "string" &&
@@ -210,7 +222,7 @@ function validateCartPage(cart: CartPage | null | undefined): CartPage {
   if (
     typeof cart?.id !== "string" || !cart.id ||
     typeof cart.updatedAt !== "string" || !Number.isFinite(Date.parse(cart.updatedAt)) ||
-    typeof cart.checkoutUrl !== "string" || !cart.checkoutUrl ||
+    !isCheckoutUrl(cart.checkoutUrl) ||
     !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0 ||
     !isMoney(cart.cost?.subtotalAmount) || !isMoney(cart.cost?.totalAmount) ||
     (cart.cost.totalTaxAmount !== null && !isMoney(cart.cost.totalTaxAmount)) ||

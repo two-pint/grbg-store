@@ -8,6 +8,7 @@ import {
   updateCartLine,
   removeFromCart,
   getCart,
+  isCartLineId,
 } from "./cart";
 import { getCartId, setCartId } from "./cart-cookie";
 import type { Cart, CartActionResult, CartSnapshot, Money } from "./types";
@@ -105,11 +106,6 @@ function isQuantity(quantity: number): boolean {
   return Number.isSafeInteger(quantity) && quantity > 0;
 }
 
-function isLineId(id: unknown): boolean {
-  return typeof id === "string" &&
-    /^gid:\/\/shopify\/(?:CartLine|ComponentizableCartLine)\/[^/?#\s]+(?:\?[^#\s]+)?$/.test(id);
-}
-
 async function runCartAction(
   operation: Operation,
   valid: boolean,
@@ -193,12 +189,12 @@ export async function updateCartLineAction(
   lineId: string,
   quantity: number,
 ): Promise<CartActionResult> {
-  return runCartAction("update", isLineId(lineId) && isQuantity(quantity),
+  return runCartAction("update", isCartLineId(lineId) && isQuantity(quantity),
     (cartId) => updateCartLine(cartId, lineId, quantity));
 }
 
 export async function removeFromCartAction(lineIds: string[]): Promise<CartActionResult> {
   return runCartAction("remove",
-    Array.isArray(lineIds) && lineIds.length > 0 && Array.from(lineIds).every(isLineId),
+    Array.isArray(lineIds) && lineIds.length > 0 && Array.from(lineIds).every(isCartLineId),
     (cartId) => removeFromCart(cartId, lineIds));
 }
