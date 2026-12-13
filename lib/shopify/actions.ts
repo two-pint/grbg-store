@@ -103,6 +103,7 @@ function succeeded(cart: Cart): CartActionResult {
   return { ok: true, cart: snapshot };
 }
 
+// D22: Add and update accept whole quantities from 1 through Shopify's GraphQL Int maximum.
 const GRAPHQL_INT_MAX = 2_147_483_647;
 
 function isQuantity(quantity: number): boolean {
