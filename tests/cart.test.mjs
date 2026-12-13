@@ -200,6 +200,26 @@ test("an unconfirmed creation sets no cookie and never replays the mutation", as
   assert.deepEqual(effects, []);
 });
 
+test("creation rejects unusable cart IDs before setting the cookie", async () => {
+  for (const id of ["invalid", "gid://shopify/Cart/new", "gid://shopify/Cart/new?key="]) {
+    const { actions, requests, effects } = setup([mutation("cartCreate", { ...cart(), id })], "");
+    const result = await actions.addToCartAction(variantId);
+    assert.equal(result.code, "unavailable");
+    assert.deepEqual(result.state, { kind: "unverified" });
+    assert.deepEqual(requests.map(({ operation }) => operation), ["CreateCart"]);
+    assert.deepEqual(effects, []);
+  }
+});
+
+test("the new cart ID check does not rewrite or reject legacy cookie values", async () => {
+  const opaqueCookie = "legacy:opaque-cart-value";
+  const { actions, requests } = setup([
+    { cart: cart() }, mutation("cartLinesAdd", cart()),
+  ], opaqueCookie);
+  assert.equal((await actions.addToCartAction(variantId)).ok, true);
+  assert.deepEqual(requests.map(({ variables }) => variables.cartId), [opaqueCookie, opaqueCookie]);
+});
+
 test("a user error returns changed reconciled state without leaking raw errors", async () => {
   const { actions, requests, effects } = setup([
     { cart: cart() },
@@ -440,6 +460,21 @@ test("malformed Shopify line IDs cannot confirm a mutation or reconciliation rea
   assert.deepEqual(requests.map(({ operation }) => operation), [
     "GetCart", "UpdateCartLines", "GetCart",
   ]);
+});
+
+test("malformed merchandise triggers reconciliation and cannot become confirmed state", async () => {
+  for (const malformedFields of [{ id: "" }, { image: { ...edge(1).node.merchandise.image, url: "https://[" } }]) {
+    const malformed = cart();
+    Object.assign(malformed.lines.edges[0].node.merchandise, malformedFields);
+    const { actions, requests, effects } = setup([
+      { cart: cart() }, mutation("cartLinesUpdate", malformed), { cart: malformed },
+    ]);
+    const result = await actions.updateCartLineAction(lineId, 2);
+    assert.equal(result.code, "unavailable");
+    assert.deepEqual(result.state, { kind: "unverified" });
+    assert.deepEqual(requests.map(({ operation }) => operation), ["GetCart", "UpdateCartLines", "GetCart"]);
+    assert.deepEqual(effects, []);
+  }
 });
 
 test("cart reads reject different Shopify revisions even when totals match", async () => {

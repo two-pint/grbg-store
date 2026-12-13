@@ -9,6 +9,7 @@ import {
   removeFromCart,
   getCart,
   isCartLineId,
+  isProductVariantId,
 } from "./cart";
 import { getCartId, setCartId } from "./cart-cookie";
 import type { Cart, CartActionResult, CartSnapshot, Money } from "./types";
@@ -178,8 +179,7 @@ export async function addToCartAction(
 ): Promise<CartActionResult> {
   return runCartAction(
     "add",
-    typeof variantId === "string" && /^gid:\/\/shopify\/ProductVariant\/[^/?#\s]+$/.test(variantId) &&
-      isQuantity(quantity),
+    isProductVariantId(variantId) && isQuantity(quantity),
     (cartId) => addToCart(cartId, variantId, quantity),
     () => createCart(variantId, quantity),
   );

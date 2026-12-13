@@ -180,7 +180,12 @@ export function isCartLineId(id: unknown): boolean {
     /^gid:\/\/shopify\/(?:CartLine|ComponentizableCartLine)\/[^/?#\s]+(?:\?[^#\s]+)?$/.test(id);
 }
 
-function isCheckoutUrl(value: unknown): boolean {
+export function isProductVariantId(id: unknown): boolean {
+  return typeof id === "string" &&
+    /^gid:\/\/shopify\/ProductVariant\/[^/?#\s]+$/.test(id);
+}
+
+function isHttpsUrl(value: unknown): value is string {
   return typeof value === "string" &&
     /^https:\/\/[^/?#]/i.test(value) &&
     !/[\s\\]/.test(value) &&
@@ -202,14 +207,14 @@ function isCartLine(line: ShopifyCartLine | undefined): boolean {
   return line != null && isCartLineId(line.id) &&
     Number.isSafeInteger(line.quantity) && line.quantity > 0 &&
     isMoney(line.cost?.amountPerQuantity) && isMoney(line.cost?.totalAmount) &&
-    typeof merchandise?.id === "string" &&
+    merchandise != null && isProductVariantId(merchandise.id) &&
     typeof merchandise.title === "string" &&
     Array.isArray(merchandise.selectedOptions) &&
     merchandise.selectedOptions.every((option) =>
       typeof option?.name === "string" && typeof option.value === "string"
     ) &&
     (image === null || (
-      typeof image?.url === "string" &&
+      image != null && isHttpsUrl(image.url) &&
       (image.altText === null || typeof image.altText === "string") &&
       (image.width === null || Number.isInteger(image.width)) &&
       (image.height === null || Number.isInteger(image.height))
@@ -222,7 +227,7 @@ function validateCartPage(cart: CartPage | null | undefined): CartPage {
   if (
     typeof cart?.id !== "string" || !cart.id ||
     typeof cart.updatedAt !== "string" || !Number.isFinite(Date.parse(cart.updatedAt)) ||
-    !isCheckoutUrl(cart.checkoutUrl) ||
+    !isHttpsUrl(cart.checkoutUrl) ||
     !Number.isSafeInteger(cart.totalQuantity) || cart.totalQuantity < 0 ||
     !isMoney(cart.cost?.subtotalAmount) || !isMoney(cart.cost?.totalAmount) ||
     (cart.cost.totalTaxAmount !== null && !isMoney(cart.cost.totalTaxAmount)) ||
@@ -349,6 +354,9 @@ export async function createCart(variantId: string, quantity: number): Promise<C
     input: { lines: [{ merchandiseId: variantId, quantity }] },
   });
   const cart = await extractCart(data.cartCreate);
+  if (!/^gid:\/\/shopify\/Cart\/[^/?#\s]+\?key=[^&#\s]+$/.test(cart.id)) {
+    throw new Error("Shopify did not return a usable new cart ID.");
+  }
   if (!cart.lines.edges.some(({ node }) =>
     node.merchandise.id === variantId && node.quantity === quantity
   )) {
