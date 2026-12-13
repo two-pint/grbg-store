@@ -363,6 +363,42 @@ test("a malformed terminal mutation page reconciles without returning partial su
   assert.deepEqual(effects, [["revalidate", "/", "layout"]]);
 });
 
+test("a truncated terminal page cannot confirm a cart even with valid cursor metadata", async () => {
+  const first = cart(Array.from({ length: 100 }, (_, index) => edge(index + 1)), true, 102);
+  const truncated = cart([], false, 102);
+  const { adapter } = setup([{ cart: first }, { cart: truncated }]);
+  await assert.rejects(adapter.getCart(legacyCartId), /do not match the cart total quantity/);
+});
+
+test("malformed money triggers reconciliation and cannot become confirmed state", async () => {
+  const invalidMoney = [
+    { amount: "", currencyCode: "USD" },
+    { amount: "12.00junk", currencyCode: "USD" },
+    { amount: "0x10", currencyCode: "USD" },
+    { amount: "12.00", currencyCode: "" },
+    { amount: "12.00", currencyCode: "U$D" },
+  ];
+  for (const value of invalidMoney) {
+    const malformedMutation = cart();
+    malformedMutation.cost.subtotalAmount = value;
+    const malformedRead = cart();
+    malformedRead.lines.edges[0].node.cost.totalAmount = value;
+    const { actions, requests, effects } = setup([
+      { cart: cart() },
+      mutation("cartLinesUpdate", malformedMutation),
+      { cart: malformedRead },
+    ]);
+    const result = await actions.updateCartLineAction(lineId, 2);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "unavailable");
+    assert.deepEqual(result.state, { kind: "unverified" });
+    assert.deepEqual(requests.map(({ operation }) => operation), [
+      "GetCart", "UpdateCartLines", "GetCart",
+    ]);
+    assert.deepEqual(effects, []);
+  }
+});
+
 test("cart reads reject different Shopify revisions even when totals match", async () => {
   const first = cart([edge(1, 1)], true, 3);
   const last = { ...cart([edge(2, 1)], false, 3), updatedAt: "2026-12-13T12:00:01Z" };

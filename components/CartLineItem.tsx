@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -18,7 +18,6 @@ function formatPrice(money: Money) {
 
 export default function CartLineItem({ line }: { line: CartLine }) {
   const [isPending, startTransition] = useTransition();
-  const [editError, setEditError] = useState<string | null>(null);
   const { merchandise } = line;
   const image = merchandise.image;
 
@@ -29,23 +28,18 @@ export default function CartLineItem({ line }: { line: CartLine }) {
     .join(" / ");
 
   function handleQuantity(newQty: number) {
-    if (newQty <= 0) {
-      handleRemove();
-      return;
-    }
-
-    setEditError(null);
     startTransition(async () => {
-      const result = await updateCartLineAction(line.id, newQty);
-      if (!result.ok) setEditError(result.message);
+      if (newQty <= 0) {
+        await removeFromCartAction([line.id]);
+      } else {
+        await updateCartLineAction(line.id, newQty);
+      }
     });
   }
 
   function handleRemove() {
-    setEditError(null);
     startTransition(async () => {
-      const result = await removeFromCartAction([line.id]);
-      if (!result.ok) setEditError(result.message);
+      await removeFromCartAction([line.id]);
     });
   }
 
@@ -122,7 +116,6 @@ export default function CartLineItem({ line }: { line: CartLine }) {
             Remove
           </button>
         </div>
-        {editError && <p role="alert" className="mt-2 text-sm text-foreground">{editError}</p>}
       </div>
 
       {/* Prices */}

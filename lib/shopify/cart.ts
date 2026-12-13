@@ -176,7 +176,11 @@ interface MutationPayload {
 export class CartUserError extends Error {}
 
 function isMoney(money: Money | null | undefined): boolean {
-  return typeof money?.amount === "string" && typeof money.currencyCode === "string";
+  return typeof money?.amount === "string" &&
+    /^-?\d+(?:\.\d+)?$/.test(money.amount) &&
+    Number.isFinite(Number(money.amount)) &&
+    typeof money.currencyCode === "string" &&
+    /^[A-Z]{3}$/.test(money.currencyCode);
 }
 
 function isCartLine(line: ShopifyCartLine | undefined): boolean {
@@ -268,6 +272,7 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
   const edges: Connection<CartLine>["edges"] = [];
   const lineIds = new Set<string>();
   const edgeCursors = new Set<string>();
+  let totalLineQuantity = 0;
   let page = first;
 
   while (true) {
@@ -278,6 +283,7 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
       lineIds.add(node.id);
       edgeCursors.add(cursor);
       edges.push({ cursor, node: normalizeCartLine(node) });
+      totalLineQuantity += node.quantity;
     }
 
     const { hasNextPage, endCursor } = page.lines.pageInfo;
@@ -295,6 +301,10 @@ async function completeCart(first: CartPage, cartId: string): Promise<Cart | nul
       throw new Error("Shopify cart changed during pagination.");
     }
     page = next;
+  }
+
+  if (totalLineQuantity !== first.totalQuantity) {
+    throw new Error("Shopify cart line quantities do not match the cart total quantity.");
   }
 
   return {
