@@ -124,3 +124,14 @@ export interface CartMerchandise {
     handle: string;
   };
 }
+
+export type CartSnapshot = Pick<Cart, "checkoutUrl" | "totalQuantity" | "cost" | "lines">;
+
+export type CartActionResult =
+  | { ok: true; cart: CartSnapshot }
+  | {
+      ok: false;
+      code: "rejected" | "cart_missing" | "unavailable";
+      message: string;
+      state: { kind: "confirmed"; cart: CartSnapshot | null } | { kind: "unverified" };
+    };

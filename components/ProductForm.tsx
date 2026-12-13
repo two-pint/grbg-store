@@ -54,8 +54,10 @@ export default function ProductForm({
   function handleAddToCart() {
     if (!selectedVariant || !selectedVariant.availableForSale) return;
 
+    setAdded(false);
     startTransition(async () => {
-      await addToCartAction(selectedVariant.id, 1);
+      const result = await addToCartAction(selectedVariant.id, 1);
+      if (!result.ok) throw new Error(result.message);
       setAdded(true);
       setTimeout(() => setAdded(false), 3000);
     });

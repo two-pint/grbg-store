@@ -1,13 +1,15 @@
 import { getCartId } from "@/lib/shopify/cart-cookie";
-import { getCart } from "@/lib/shopify/cart";
+import { getCartCount } from "@/lib/shopify/cart";
 
 export default async function CartCount() {
   const cartId = await getCartId();
-  let count = 0;
+  if (!cartId) return null;
 
-  if (cartId) {
-    const cart = await getCart(cartId);
-    count = cart?.totalQuantity ?? 0;
+  let count: number;
+  try {
+    count = await getCartCount(cartId);
+  } catch {
+    return null;
   }
 
   if (count === 0) return null;

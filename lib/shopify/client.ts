@@ -47,6 +47,7 @@ function isMutation(doc: DocumentNode): boolean {
  *
  * @param query  - A GraphQL DocumentNode (use gql`` tagged template)
  * @param variables - Optional variables for the query/mutation
+ * @param options - Optional query deduplication override
  * @returns The typed `data` from the response
  * @throws On network errors or GraphQL errors
  */
@@ -56,6 +57,7 @@ export async function shopifyFetch<
 >(
   query: DocumentNode | TypedDocumentNode<TData, TVars>,
   variables?: TVars,
+  options?: { queryDeduplication: boolean },
 ): Promise<TData> {
   if (isMutation(query)) {
     const result = await client.mutate<TData>({
@@ -79,6 +81,7 @@ export async function shopifyFetch<
   const result = await client.query<TData>({
     query,
     variables: variables ?? undefined,
+    context: options,
   });
 
   if (result.error) {

@@ -29,17 +29,17 @@ export default function CartLineItem({ line }: { line: CartLine }) {
 
   function handleQuantity(newQty: number) {
     startTransition(async () => {
-      if (newQty <= 0) {
-        await removeFromCartAction([line.id]);
-      } else {
-        await updateCartLineAction(line.id, newQty);
-      }
+      const result = newQty <= 0
+        ? await removeFromCartAction([line.id])
+        : await updateCartLineAction(line.id, newQty);
+      if (!result.ok) throw new Error(result.message);
     });
   }
 
   function handleRemove() {
     startTransition(async () => {
-      await removeFromCartAction([line.id]);
+      const result = await removeFromCartAction([line.id]);
+      if (!result.ok) throw new Error(result.message);
     });
   }
 
